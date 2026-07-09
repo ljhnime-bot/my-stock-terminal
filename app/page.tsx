@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
-import type { Candle, Quote, PriceDetail, InvestorDaily, CreditDaily, ShortDaily } from "@/lib/kis";
+import type { Candle, Quote, PriceDetail, InvestorDaily, CreditDaily, ShortDaily, InvestOpinion } from "@/lib/kis";
+import type { ResearchReport } from "@/lib/research";
 import type { Corp, Disclosure } from "@/lib/dart";
 import type { NewsItem } from "@/lib/naver";
 import type { Consensus, FinTable } from "@/lib/consensus";
@@ -104,6 +105,18 @@ type Community = {
   blog: CommunityPost[] | null;
 };
 
+type Research = {
+  opinions: InvestOpinion[] | null;
+  reports: ResearchReport[] | null;
+};
+
+const opnnCls = (o: string) =>
+  /매수|buy|비중확대|overweight|outperform/i.test(o)
+    ? "up"
+    : /매도|sell|비중축소|underweight|underperform/i.test(o)
+      ? "down"
+      : "";
+
 const fmtMd = (d: string) => `${d.slice(4, 6)}-${d.slice(6)}`;
 const signCls = (v: number) => (v > 0 ? "up" : v < 0 ? "down" : "");
 const fmtSigned = (v: number) => (v > 0 ? "+" : "") + v.toLocaleString();
@@ -179,6 +192,7 @@ export default function Home() {
   const disc = useApi<Disclosure[]>(sel ? `/api/disclosures/${sel.corp}` : null);
   const news = useApi<NewsItem[]>(sel ? `/api/news?q=${encodeURIComponent(sel.name)}` : null);
   const flows = useApi<Flows>(sel ? `/api/flows/${sel.code}` : null);
+  const research = useApi<Research>(sel ? `/api/research/${sel.code}` : null);
   const community = useApi<Community>(
     sel ? `/api/community/${sel.code}?name=${encodeURIComponent(sel.name)}` : null
   );
@@ -425,6 +439,98 @@ export default function Home() {
                 note="단위: 억원, EPS 원 · E = 컨센서스"
                 state={cons}
                 render={(c) => <FinTableView table={c.annual} />}
+              />
+            </div>
+
+            <div className="grid2">
+              <Panel
+                title="애널리스트 목표주가"
+                note="최근 1년 투자의견 · 괴리율 = 목표가 대비 전일종가 (출처: 한국투자증권)"
+                state={research}
+                render={(r) => {
+                  if (!r.opinions || r.opinions.length === 0) {
+                    return <div className="dim">투자의견 없음 (커버리지 없는 종목이거나 조회 실패)</div>;
+                  }
+                  const recent = r.opinions.slice(0, 10);
+                  const avg = Math.round(recent.reduce((a, o) => a + o.targetPrice, 0) / recent.length);
+                  return (
+                    <>
+                      {quote && (
+                        <p className="strategy num">
+                          최근 {recent.length}건 평균 목표가 {avg.toLocaleString()}원 · 상승여력{" "}
+                          <b className={signCls(avg - quote.price)}>
+                            {(((avg - quote.price) / quote.price) * 100).toFixed(1)}%
+                          </b>
+                        </p>
+                      )}
+                      <div className="table-scroll">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>날짜</th>
+                              <th>증권사</th>
+                              <th>의견</th>
+                              <th className="num">목표가</th>
+                              <th className="num">괴리율</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {r.opinions.slice(0, 15).map((o, i) => (
+                              <tr key={`${o.date}-${o.broker}-${i}`}>
+                                <td className="num">{fmtMd(o.date)}</td>
+                                <td>{o.broker}</td>
+                                <td className={opnnCls(o.opinion)}>
+                                  {o.opinion}
+                                  {o.opinion !== o.prevOpinion && (
+                                    <span className="dim"> ← {o.prevOpinion}</span>
+                                  )}
+                                </td>
+                                <td className="num">{o.targetPrice.toLocaleString()}</td>
+                                <td className="num">{o.gapPct.toFixed(1)}%</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  );
+                }}
+              />
+              <Panel
+                title="최신 리포트"
+                note="네이버 리서치 · 요약은 리포트 원문 헤드라인"
+                state={research}
+                render={(r) =>
+                  !r.reports || r.reports.length === 0 ? (
+                    <div className="dim">리포트 없음 (커버리지 없는 종목이거나 조회 실패)</div>
+                  ) : (
+                    <div>
+                      {r.reports.map((p) => (
+                        <div key={p.nid} className="list-item">
+                          <a
+                            href={`https://finance.naver.com/research/company_read.naver?nid=${p.nid}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            {p.title}
+                          </a>
+                          {p.summary && <div className="report-summary">{p.summary}</div>}
+                          <div className="meta">
+                            {p.broker} · {p.date}
+                            {p.pdf && (
+                              <>
+                                {" · "}
+                                <a href={p.pdf} target="_blank" rel="noreferrer">
+                                  PDF
+                                </a>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )
+                }
               />
             </div>
 

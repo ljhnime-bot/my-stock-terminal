@@ -359,6 +359,36 @@ export async function getShortSaleTrend(code: string): Promise<ShortDaily[]> {
   }));
 }
 
+export type InvestOpinion = {
+  date: string; // YYYYMMDD
+  broker: string;
+  opinion: string; // 매수/BUY/중립 등 증권사 표기 그대로
+  prevOpinion: string;
+  targetPrice: number;
+  gapPct: number; // 목표가 대비 전일종가 괴리율 (%)
+};
+
+// 종목 투자의견 — 증권사별 목표주가 (최근 1년)
+export async function getInvestOpinions(code: string): Promise<InvestOpinion[]> {
+  const end = new Date();
+  const start = new Date(end.getTime() - 365 * 86_400_000);
+  const data = await kisGet("/uapi/domestic-stock/v1/quotations/invest-opinion", "FHKST663300C0", {
+    FID_COND_MRKT_DIV_CODE: "J",
+    FID_COND_SCR_DIV_CODE: "16633",
+    FID_INPUT_ISCD: code,
+    FID_INPUT_DATE_1: ymd(start),
+    FID_INPUT_DATE_2: ymd(end),
+  });
+  return (data.output as Record<string, string>[]).map((r) => ({
+    date: r.stck_bsop_date,
+    broker: r.mbcr_name,
+    opinion: r.invt_opnn,
+    prevOpinion: r.rgbf_invt_opnn,
+    targetPrice: Number(r.hts_goal_prc),
+    gapPct: Number(r.nday_dprt),
+  }));
+}
+
 // 현재가 상세 (시총, PER/PBR/EPS/BPS, 52주 고저, 외국인 소진율)
 export async function getPriceDetail(code: string): Promise<PriceDetail> {
   const data = await kisGet("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100", {

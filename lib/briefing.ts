@@ -1,6 +1,7 @@
 // AI 에이전트 분석 시작 전에 터미널이 가진 정보를 한 장으로 요약한다.
 // 러너가 이 브리핑을 모든 에이전트의 공통 컨텍스트에 주입한다.
-import { getChartData, getPriceDetail, getInvestorTrend, getCreditTrend, getShortSaleTrend } from "./kis";
+import { getChartData, getPriceDetail, getInvestorTrend, getCreditTrend, getShortSaleTrend, getInvestOpinions } from "./kis";
+import { getResearchReports } from "./research";
 import { analyze } from "./indicators";
 import { getConsensus } from "./consensus";
 import { getNews } from "./naver";
@@ -15,7 +16,7 @@ export async function buildBriefing(code: string, marketName: string): Promise<s
   const corp = corps.find((c) => c.code === code);
   const name = corp?.name ?? code;
 
-  const [chart, detail, cons, news, disc, investors, credit, shortSale] = await Promise.allSettled([
+  const [chart, detail, cons, news, disc, investors, credit, shortSale, opinions, reports] = await Promise.allSettled([
     getChartData(code),
     getPriceDetail(code),
     getConsensus(code),
@@ -24,6 +25,8 @@ export async function buildBriefing(code: string, marketName: string): Promise<s
     getInvestorTrend(code),
     getCreditTrend(code),
     getShortSaleTrend(code),
+    getInvestOpinions(code),
+    getResearchReports(code),
   ]);
 
   const parts: string[] = [
@@ -111,6 +114,29 @@ export async function buildBriefing(code: string, marketName: string): Promise<s
   }
   if (flowLines.length > 0) {
     parts.push("### 수급 동향 (한국투자증권)\n" + flowLines.join("\n"));
+  }
+
+  const analystLines: string[] = [];
+  if (opinions.status === "fulfilled" && opinions.value.length > 0) {
+    const recent = opinions.value.slice(0, 10);
+    const avg = Math.round(recent.reduce((a, o) => a + o.targetPrice, 0) / recent.length);
+    analystLines.push(
+      `최근 ${recent.length}건 평균 목표가: ${won(avg)}`,
+      ...recent
+        .slice(0, 5)
+        .map((o) => `- ${o.date} ${o.broker}: ${o.opinion} / 목표가 ${won(o.targetPrice)}`)
+    );
+  }
+  if (reports.status === "fulfilled" && reports.value.length > 0) {
+    analystLines.push(
+      "최신 리포트 (네이버 리서치):",
+      ...reports.value
+        .slice(0, 5)
+        .map((p) => `- [${p.date} ${p.broker}] ${p.title}${p.summary ? ` — ${p.summary}` : ""}`)
+    );
+  }
+  if (analystLines.length > 0) {
+    parts.push("### 애널리스트 컨센서스\n" + analystLines.join("\n"));
   }
 
   if (disc.status === "fulfilled" && disc.value.length > 0) {

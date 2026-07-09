@@ -552,6 +552,13 @@ tr.clickable {
   padding-bottom: var(--space-xxs);
 }
 
+/* ── 애널리스트 리포트 ─────────────────────────── */
+.report-summary {
+  font-size: 12px;
+  color: var(--body-text);
+  padding: 2px 0;
+}
+
 /* AI 에이전트 분석 */
 .agent-start p {
   margin-bottom: var(--space-sm);
