@@ -1,0 +1,9 @@
+node_modules/
+.next/
+.cache/
+.env.local
+next-env.d.ts
+*.tsbuildinfo
+TradingAgents/
+.claude/settings.local.json
+__pycache__/
