@@ -1,6 +1,6 @@
 // AI 에이전트 분석 시작 전에 터미널이 가진 정보를 한 장으로 요약한다.
 // 러너가 이 브리핑을 모든 에이전트의 공통 컨텍스트에 주입한다.
-import { getChartData, getPriceDetail } from "./kis";
+import { getChartData, getPriceDetail, getInvestorTrend, getCreditTrend, getShortSaleTrend } from "./kis";
 import { analyze } from "./indicators";
 import { getConsensus } from "./consensus";
 import { getNews } from "./naver";
@@ -15,12 +15,15 @@ export async function buildBriefing(code: string, marketName: string): Promise<s
   const corp = corps.find((c) => c.code === code);
   const name = corp?.name ?? code;
 
-  const [chart, detail, cons, news, disc] = await Promise.allSettled([
+  const [chart, detail, cons, news, disc, investors, credit, shortSale] = await Promise.allSettled([
     getChartData(code),
     getPriceDetail(code),
     getConsensus(code),
     getNews(name),
     corp ? getDisclosures(corp.corp) : Promise.reject(new Error("corp 없음")),
+    getInvestorTrend(code),
+    getCreditTrend(code),
+    getShortSaleTrend(code),
   ]);
 
   const parts: string[] = [
@@ -75,6 +78,39 @@ export async function buildBriefing(code: string, marketName: string): Promise<s
           .join(" / ")
     );
     parts.push("### 연간 실적·컨센서스 (단위: 억원, E=전망치)\n" + lines.join("\n"));
+  }
+
+  const flowLines: string[] = [];
+  if (investors.status === "fulfilled" && investors.value.length > 0) {
+    const recent = investors.value.slice(0, 5);
+    const sum = (k: "foreign" | "institution" | "individual") =>
+      recent.reduce((a, r) => a + r[k], 0);
+    const signed = (n: number) => `${n > 0 ? "+" : ""}${n.toLocaleString()}`;
+    flowLines.push(
+      `최근 ${recent.length}일 순매수(주): 외국인 ${signed(sum("foreign"))} / 기관 ${signed(sum("institution"))} / 개인 ${signed(sum("individual"))}`,
+      ...recent.map(
+        (r) => `- ${r.date}: 외국인 ${signed(r.foreign)} / 기관 ${signed(r.institution)} / 개인 ${signed(r.individual)}`
+      )
+    );
+  }
+  if (credit.status === "fulfilled" && credit.value.length > 0) {
+    const cur = credit.value[0];
+    const prev = credit.value[Math.min(9, credit.value.length - 1)];
+    const diffPct = prev.balance > 0 ? (((cur.balance - prev.balance) / prev.balance) * 100).toFixed(1) : "-";
+    flowLines.push(
+      `신용잔고: ${cur.balance.toLocaleString()}주 (잔고율 ${cur.ratio}%, ${prev.date} 대비 ${Number(diffPct) > 0 ? "+" : ""}${diffPct}%)`
+    );
+  }
+  if (shortSale.status === "fulfilled" && shortSale.value.length > 0) {
+    const cur = shortSale.value[0];
+    const recent = shortSale.value.slice(0, 10);
+    const avg = recent.reduce((a, r) => a + r.ratio, 0) / recent.length;
+    flowLines.push(
+      `공매도: 최근일(${cur.date}) 비중 ${cur.ratio}% (10일 평균 ${avg.toFixed(2)}%), 체결량 ${cur.volume.toLocaleString()}주`
+    );
+  }
+  if (flowLines.length > 0) {
+    parts.push("### 수급 동향 (한국투자증권)\n" + flowLines.join("\n"));
   }
 
   if (disc.status === "fulfilled" && disc.value.length > 0) {

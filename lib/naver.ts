@@ -1,6 +1,6 @@
 export type NewsItem = { title: string; link: string; date: string; desc: string };
 
-function strip(s: string): string {
+export function strip(s: string): string {
   return s
     .replace(/<[^>]+>/g, "")
     .replace(/&quot;/g, '"')

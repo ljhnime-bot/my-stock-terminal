@@ -163,6 +163,202 @@ export async function getMarketName(code: string): Promise<string> {
   return data.output.rprs_mrkt_kor_name ?? "";
 }
 
+// 워치리스트용 경량 시세 (현재가/등락)
+export async function getQuote(code: string): Promise<{ price: number; change: number; changePct: number }> {
+  const data = await kisGet("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100", {
+    FID_COND_MRKT_DIV_CODE: "J",
+    FID_INPUT_ISCD: code,
+  });
+  const o = data.output;
+  const sign = o.prdy_vrss_sign === "4" || o.prdy_vrss_sign === "5" ? -1 : 1;
+  return {
+    price: Number(o.stck_prpr),
+    change: sign * Math.abs(Number(o.prdy_vrss)),
+    changePct: sign * Math.abs(Number(o.prdy_ctrt)),
+  };
+}
+
+export type IndexQuote = {
+  value: number;
+  change: number;
+  changePct: number;
+  volume: number; // 천주
+  amount: number; // 백만원
+};
+
+// 국내업종 현재지수 — indexCode: "0001" KOSPI, "1001" KOSDAQ
+export async function getIndexQuote(indexCode: string): Promise<IndexQuote> {
+  const data = await kisGet("/uapi/domestic-stock/v1/quotations/inquire-index-price", "FHPUP02100000", {
+    FID_COND_MRKT_DIV_CODE: "U",
+    FID_INPUT_ISCD: indexCode,
+  });
+  const o = data.output;
+  const sign = o.prdy_vrss_sign === "4" || o.prdy_vrss_sign === "5" ? -1 : 1;
+  return {
+    value: Number(o.bstp_nmix_prpr),
+    change: sign * Math.abs(Number(o.bstp_nmix_prdy_vrss)),
+    changePct: sign * Math.abs(Number(o.bstp_nmix_prdy_ctrt)),
+    volume: Number(o.acml_vol),
+    amount: Number(o.acml_tr_pbmn),
+  };
+}
+
+export type MarketFlowDaily = {
+  date: string; // YYYYMMDD
+  foreign: number; // 순매수 거래대금 (억원)
+  institution: number;
+  individual: number;
+};
+
+// 시장별 투자자매매동향(일별) — indexCode: "0001" KOSPI, "1001" KOSDAQ
+export async function getMarketInvestorFlow(indexCode: string): Promise<MarketFlowDaily[]> {
+  const today = ymd(new Date());
+  const data = await kisGet(
+    "/uapi/domestic-stock/v1/quotations/inquire-investor-daily-by-market",
+    "FHPTJ04040000",
+    {
+      FID_COND_MRKT_DIV_CODE: "U",
+      FID_INPUT_ISCD: indexCode,
+      FID_INPUT_DATE_1: today,
+      FID_INPUT_ISCD_1: indexCode === "1001" ? "KSQ" : "KSP",
+      FID_INPUT_DATE_2: today,
+      FID_INPUT_ISCD_2: indexCode,
+    }
+  );
+  // *_ntby_tr_pbmn 단위는 백만원 → 억원으로 환산
+  return (data.output as Record<string, string>[]).slice(0, 10).map((r) => ({
+    date: r.stck_bsop_date,
+    foreign: Math.round(Number(r.frgn_ntby_tr_pbmn) / 100),
+    institution: Math.round(Number(r.orgn_ntby_tr_pbmn) / 100),
+    individual: Math.round(Number(r.prsn_ntby_tr_pbmn) / 100),
+  }));
+}
+
+export type RankedStock = {
+  code: string;
+  name: string;
+  price: number;
+  changePct: number;
+  volume: number;
+};
+
+// 거래량순위 (ETF/ETN 제외)
+export async function getVolumeRank(): Promise<RankedStock[]> {
+  const data = await kisGet("/uapi/domestic-stock/v1/quotations/volume-rank", "FHPST01710000", {
+    FID_COND_MRKT_DIV_CODE: "J",
+    FID_COND_SCR_DIV_CODE: "20171",
+    FID_INPUT_ISCD: "0000",
+    FID_DIV_CLS_CODE: "0",
+    FID_BLNG_CLS_CODE: "0",
+    FID_TRGT_CLS_CODE: "111111111",
+    FID_TRGT_EXLS_CLS_CODE: "0000001100", // ETF, ETN 제외
+    FID_INPUT_PRICE_1: "",
+    FID_INPUT_PRICE_2: "",
+    FID_VOL_CNT: "",
+    FID_INPUT_DATE_1: "",
+  });
+  return (data.output as Record<string, string>[]).map((r) => ({
+    code: r.mksc_shrn_iscd,
+    name: r.hts_kor_isnm,
+    price: Number(r.stck_prpr),
+    changePct: Number(r.prdy_ctrt),
+    volume: Number(r.acml_vol),
+  }));
+}
+
+// 등락률 순위 — 실전투자 전용 (모의투자 미지원)
+export async function getFluctuationRank(dir: "up" | "down"): Promise<RankedStock[]> {
+  const data = await kisGet("/uapi/domestic-stock/v1/ranking/fluctuation", "FHPST01700000", {
+    FID_RSFL_RATE2: "",
+    FID_COND_MRKT_DIV_CODE: "J",
+    FID_COND_SCR_DIV_CODE: "20170",
+    FID_INPUT_ISCD: "0000",
+    FID_RANK_SORT_CLS_CODE: dir === "up" ? "0" : "1",
+    FID_INPUT_CNT_1: "0",
+    FID_PRC_CLS_CODE: "0",
+    FID_INPUT_PRICE_1: "",
+    FID_INPUT_PRICE_2: "",
+    FID_VOL_CNT: "",
+    FID_TRGT_CLS_CODE: "0",
+    FID_TRGT_EXLS_CLS_CODE: "0",
+    FID_DIV_CLS_CODE: "0",
+    FID_RSFL_RATE1: "",
+  });
+  // 장 마감 후 시세 갱신으로 API 순위와 현재 등락률이 어긋날 수 있어 재정렬
+  return (data.output as Record<string, string>[])
+    .map((r) => ({
+      code: r.stck_shrn_iscd,
+      name: r.hts_kor_isnm,
+      price: Number(r.stck_prpr),
+      changePct: Number(r.prdy_ctrt),
+      volume: Number(r.acml_vol),
+    }))
+    .sort((a, b) => (dir === "up" ? b.changePct - a.changePct : a.changePct - b.changePct));
+}
+
+export type InvestorDaily = {
+  date: string; // YYYYMMDD
+  foreign: number; // 순매수 수량 (주)
+  institution: number;
+  individual: number;
+};
+
+// 종목별 투자자 매매동향 (일별, 약 30영업일 — 당일분은 장 종료 후 제공)
+export async function getInvestorTrend(code: string): Promise<InvestorDaily[]> {
+  const data = await kisGet("/uapi/domestic-stock/v1/quotations/inquire-investor", "FHKST01010900", {
+    FID_COND_MRKT_DIV_CODE: "J",
+    FID_INPUT_ISCD: code,
+  });
+  return (data.output as Record<string, string>[]).map((r) => ({
+    date: r.stck_bsop_date,
+    foreign: Number(r.frgn_ntby_qty),
+    institution: Number(r.orgn_ntby_qty),
+    individual: Number(r.prsn_ntby_qty),
+  }));
+}
+
+export type CreditDaily = {
+  date: string; // 매매일 (YYYYMMDD)
+  balance: number; // 융자잔고 수량 (주)
+  ratio: number; // 잔고비율 (%)
+};
+
+// 신용잔고 일별추이 (약 30영업일)
+export async function getCreditTrend(code: string): Promise<CreditDaily[]> {
+  const data = await kisGet("/uapi/domestic-stock/v1/quotations/daily-credit-balance", "FHPST04760000", {
+    FID_COND_MRKT_DIV_CODE: "J",
+    FID_COND_SCR_DIV_CODE: "20476",
+    FID_INPUT_ISCD: code,
+    FID_INPUT_DATE_1: ymd(new Date()),
+  });
+  return (data.output as Record<string, string>[]).map((r) => ({
+    date: r.deal_date,
+    balance: Number(r.whol_loan_rmnd_stcn),
+    ratio: Number(r.whol_loan_rmnd_rate),
+  }));
+}
+
+export type ShortDaily = {
+  date: string; // YYYYMMDD
+  volume: number; // 공매도 체결수량 (주)
+  ratio: number; // 거래량 대비 비중 (%)
+};
+
+// 공매도 일별추이
+export async function getShortSaleTrend(code: string): Promise<ShortDaily[]> {
+  const data = await kisGet("/uapi/domestic-stock/v1/quotations/daily-short-sale", "FHPST04830000", {
+    FID_COND_MRKT_DIV_CODE: "J",
+    FID_INPUT_ISCD: code,
+    FID_INPUT_DATE_1: "",
+    FID_INPUT_DATE_2: "",
+  });
+  return (data.output2 as Record<string, string>[]).map((r) => ({
+    date: r.stck_bsop_date,
+    volume: Number(r.ssts_cntg_qty),
+    ratio: Number(r.ssts_vol_rlim),
+  }));
+}
+
 // 현재가 상세 (시총, PER/PBR/EPS/BPS, 52주 고저, 외국인 소진율)
 export async function getPriceDetail(code: string): Promise<PriceDetail> {
   const data = await kisGet("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100", {

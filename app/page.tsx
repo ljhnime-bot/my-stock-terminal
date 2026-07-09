@@ -2,14 +2,16 @@
 
 import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
-import type { Candle, Quote, PriceDetail } from "@/lib/kis";
+import type { Candle, Quote, PriceDetail, InvestorDaily, CreditDaily, ShortDaily } from "@/lib/kis";
 import type { Corp, Disclosure } from "@/lib/dart";
 import type { NewsItem } from "@/lib/naver";
 import type { Consensus, FinTable } from "@/lib/consensus";
+import type { BoardPost, CommunityPost } from "@/lib/community";
 import { analyze } from "@/lib/indicators";
 
 const Chart = dynamic(() => import("@/components/Chart"), { ssr: false });
 const AgentPanel = dynamic(() => import("@/components/AgentPanel"), { ssr: false });
+const MarketDashboard = dynamic(() => import("@/components/MarketDashboard"), { ssr: false });
 
 type Fetched<T> = { loading: boolean; data?: T; error?: string };
 
@@ -90,11 +92,58 @@ function FinTableView({ table }: { table: FinTable }) {
 const fmtCap = (억: number) =>
   억 >= 10000 ? `${(억 / 10000).toFixed(1)}조` : `${억.toLocaleString()}억`;
 
+type Flows = {
+  investors: InvestorDaily[] | null;
+  credit: CreditDaily[] | null;
+  shortSale: ShortDaily[] | null;
+};
+
+type Community = {
+  board: BoardPost[] | null;
+  cafe: CommunityPost[] | null;
+  blog: CommunityPost[] | null;
+};
+
+const fmtMd = (d: string) => `${d.slice(4, 6)}-${d.slice(6)}`;
+const signCls = (v: number) => (v > 0 ? "up" : v < 0 ? "down" : "");
+const fmtSigned = (v: number) => (v > 0 ? "+" : "") + v.toLocaleString();
+
 export default function Home() {
   const [q, setQ] = useState("");
   const [results, setResults] = useState<Corp[]>([]);
   const [sel, setSel] = useState<Corp | null>(null);
   const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [watchlist, setWatchlist] = useState<Corp[]>([]);
+  const [wlQuotes, setWlQuotes] = useState<Record<string, { price: number; change: number; changePct: number }>>({});
+
+  const refreshWlQuotes = () => {
+    fetchJson<typeof wlQuotes>("/api/watchlist/quotes").then(setWlQuotes).catch(() => {});
+  };
+
+  useEffect(() => {
+    fetchJson<{ items: Corp[] }>("/api/watchlist")
+      .then((d) => {
+        setWatchlist(d.items);
+        if (d.items.length > 0) refreshWlQuotes();
+      })
+      .catch(() => {});
+  }, []);
+
+  const inWatchlist = sel ? watchlist.some((i) => i.code === sel.code) : false;
+  const toggleWatch = () => {
+    if (!sel) return;
+    fetch("/api/watchlist", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: inWatchlist ? "remove" : "add", item: sel }),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        setWatchlist(d.items);
+        if (!inWatchlist) refreshWlQuotes();
+      })
+      .catch(() => {});
+  };
 
   useEffect(() => {
     const t = document.documentElement.dataset.theme;
@@ -129,6 +178,10 @@ export default function Home() {
   const cons = useApi<Consensus>(sel ? `/api/consensus/${sel.code}` : null);
   const disc = useApi<Disclosure[]>(sel ? `/api/disclosures/${sel.corp}` : null);
   const news = useApi<NewsItem[]>(sel ? `/api/news?q=${encodeURIComponent(sel.name)}` : null);
+  const flows = useApi<Flows>(sel ? `/api/flows/${sel.code}` : null);
+  const community = useApi<Community>(
+    sel ? `/api/community/${sel.code}?name=${encodeURIComponent(sel.name)}` : null
+  );
 
   const quote = chart.data?.quote;
   const detail = chart.data?.detail;
@@ -139,6 +192,13 @@ export default function Home() {
     () => (chart.data && chart.data.candles.length > 60 ? analyze(chart.data.candles) : null),
     [chart.data]
   );
+
+  // 대시보드 랭킹에서 종목 클릭 시 — 코드로 검색해 Corp(공시용 corp id 포함)를 해석
+  const loadByCode = (code: string) => {
+    fetchJson<Corp[]>(`/api/search?q=${encodeURIComponent(code)}`)
+      .then((r) => r.length > 0 && setSel(r[0]))
+      .catch(() => {});
+  };
 
   return (
     <>
@@ -168,16 +228,38 @@ export default function Home() {
             </div>
           )}
         </div>
+        <button className="market-btn" onClick={() => setSel(null)} title="시장 대시보드로 이동">
+          시장
+        </button>
         <button className="theme-toggle" onClick={toggleTheme} title="라이트/다크 전환">
           {theme === "dark" ? "☀" : "🌙"}
         </button>
       </header>
 
+      {watchlist.length > 0 && (
+        <div className="watchlist-strip">
+          {watchlist.map((item) => {
+            const wq = wlQuotes[item.code];
+            return (
+              <button key={item.code} className="wl-chip" onClick={() => setSel(item)}>
+                <b>{item.name}</b>
+                {wq && (
+                  <span className={`num ${signCls(wq.change)}`}>
+                    {wq.price.toLocaleString()} ({wq.changePct > 0 ? "+" : ""}{wq.changePct.toFixed(2)}%)
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       <main className="main">
         {!sel && (
-          <div className="empty">
-            <p>종목을 검색하면 시세 · 차트 분석 · 실적 전망 · 공시 · 뉴스가 한 화면에 표시됩니다</p>
-          </div>
+          <>
+            <p className="dim market-hint">종목을 검색하면 시세 · 차트 분석 · 실적 전망 · 공시 · 뉴스가 한 화면에 표시됩니다</p>
+            <MarketDashboard onSelect={loadByCode} />
+          </>
         )}
 
         {sel && (
@@ -185,6 +267,13 @@ export default function Home() {
             <div className="quote-head">
               <h2>{sel.name}</h2>
               <span className="dim num">{sel.code}</span>
+              <button
+                className={`star-btn ${inWatchlist ? "active" : ""}`}
+                onClick={toggleWatch}
+                title={inWatchlist ? "관심종목 해제" : "관심종목 추가"}
+              >
+                {inWatchlist ? "★" : "☆"}
+              </button>
               {quote && (
                 <>
                   <span className={`price num ${upDown}`}>{quote.price.toLocaleString()}</span>
@@ -381,6 +470,142 @@ export default function Home() {
                     ))}
                   </div>
                 )}
+              />
+            </div>
+
+            <div className="grid2">
+              <Panel
+                title="투자자별 매매동향"
+                note="일별 순매수, 단위: 주 · 당일분은 장 종료 후 반영 (출처: 한국투자증권)"
+                state={flows}
+                render={(f) =>
+                  !f.investors || f.investors.length === 0 ? (
+                    <div className="dim">투자자 매매동향 조회 실패</div>
+                  ) : (
+                    <div className="table-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>날짜</th>
+                            <th className="num">외국인</th>
+                            <th className="num">기관</th>
+                            <th className="num">개인</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {f.investors.slice(0, 20).map((r) => (
+                            <tr key={r.date}>
+                              <td className="num">{fmtMd(r.date)}</td>
+                              <td className={`num ${signCls(r.foreign)}`}>{fmtSigned(r.foreign)}</td>
+                              <td className={`num ${signCls(r.institution)}`}>{fmtSigned(r.institution)}</td>
+                              <td className={`num ${signCls(r.individual)}`}>{fmtSigned(r.individual)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )
+                }
+              />
+              <Panel
+                title="신용잔고 · 공매도"
+                note="신용잔고: 융자잔고(주) · 잔고율 % / 공매도: 체결량(주) · 거래량 비중 %"
+                state={flows}
+                render={(f) => {
+                  if ((!f.credit || f.credit.length === 0) && (!f.shortSale || f.shortSale.length === 0)) {
+                    return <div className="dim">신용잔고/공매도 조회 실패</div>;
+                  }
+                  const dates = (f.shortSale?.length ? f.shortSale : f.credit!).slice(0, 20).map((r) => r.date);
+                  const creditBy = new Map((f.credit ?? []).map((c) => [c.date, c]));
+                  const shortBy = new Map((f.shortSale ?? []).map((s) => [s.date, s]));
+                  return (
+                    <div className="table-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>날짜</th>
+                            <th className="num">신용잔고</th>
+                            <th className="num">잔고율</th>
+                            <th className="num">공매도량</th>
+                            <th className="num">비중</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {dates.map((d) => {
+                            const c = creditBy.get(d);
+                            const s = shortBy.get(d);
+                            return (
+                              <tr key={d}>
+                                <td className="num">{fmtMd(d)}</td>
+                                <td className="num">{c ? c.balance.toLocaleString() : "-"}</td>
+                                <td className="num">{c ? `${c.ratio.toFixed(2)}%` : "-"}</td>
+                                <td className="num">{s ? s.volume.toLocaleString() : "-"}</td>
+                                <td className="num">{s ? `${s.ratio.toFixed(2)}%` : "-"}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                }}
+              />
+            </div>
+
+            <div className="grid2">
+              <Panel
+                title="종목토론실"
+                note="네이버 · 개인투자자 여론 — 극단적 표현이 많아 어조는 참고용"
+                state={community}
+                render={(c) =>
+                  !c.board || c.board.length === 0 ? (
+                    <div className="dim">종목토론실 조회 실패</div>
+                  ) : (
+                    <div>
+                      <a
+                        className="board-link"
+                        href={`https://finance.naver.com/item/board.naver?code=${sel.code}`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        게시판 전체 보기 ↗
+                      </a>
+                      {c.board.slice(0, 15).map((p, i) => (
+                        <div key={`${p.date}-${i}`} className="list-item">
+                          {p.title}
+                          <div className="meta num">{p.date}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )
+                }
+              />
+              <Panel
+                title="카페 · 블로그"
+                note={`네이버 '${sel.name}' 검색, 최신순 — 무관한 글이 섞일 수 있음`}
+                state={community}
+                render={(c) => {
+                  const posts = [
+                    ...(c.cafe ?? []).slice(0, 8).map((p) => ({ ...p, src: "카페" })),
+                    ...(c.blog ?? []).slice(0, 8).map((p) => ({ ...p, src: "블로그" })),
+                  ];
+                  return posts.length === 0 ? (
+                    <div className="dim">카페/블로그 조회 실패</div>
+                  ) : (
+                    <div>
+                      {posts.map((p) => (
+                        <div key={p.link} className="list-item">
+                          <a href={p.link} target="_blank" rel="noreferrer">
+                            {p.title}
+                          </a>
+                          <div className="meta">
+                            [{p.src}] {p.desc.slice(0, 80)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                }}
               />
             </div>
 
