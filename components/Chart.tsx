@@ -44,11 +44,13 @@ export default function Chart({
   candles,
   levels,
   plan,
+  position,
   theme = "light",
 }: {
   candles: Candle[];
   levels?: Levels;
   plan?: Plan;
+  position?: { entryPrice: number }; // 사용자 보유 진입가 수평선
   theme?: "light" | "dark";
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -134,6 +136,18 @@ export default function Chart({
       });
     }
 
+    // 보유 포지션: 내 진입가 (MA·MACD와 겹치지 않는 색)
+    if (position) {
+      candleSeries.createPriceLine({
+        price: position.entryPrice,
+        color: "#0891b2",
+        lineWidth: 2,
+        lineStyle: LineStyle.Solid,
+        axisLabelVisible: true,
+        title: "내 진입",
+      });
+    }
+
     const volumeSeries = chart.addSeries(HistogramSeries, {
       priceScaleId: "vol",
       priceFormat: { type: "volume" },
@@ -214,7 +228,7 @@ export default function Chart({
 
     chart.timeScale().fitContent();
     return () => chart.remove();
-  }, [candles, levels, plan, theme]);
+  }, [candles, levels, plan, position, theme]);
 
   const readout = hover ?? candles[candles.length - 1];
 

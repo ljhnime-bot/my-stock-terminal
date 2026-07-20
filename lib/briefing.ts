@@ -2,10 +2,12 @@
 // 러너가 이 브리핑을 모든 에이전트의 공통 컨텍스트에 주입한다.
 import { getChartData, getPriceDetail, getInvestorTrend, getCreditTrend, getShortSaleTrend, getInvestOpinions } from "./kis";
 import { getResearchReports } from "./research";
-import { analyze } from "./indicators";
+import { analyze, evaluatePosition } from "./indicators";
+import { getPositions } from "./positions";
 import { getConsensus } from "./consensus";
 import { getNews } from "./naver";
 import { getCorps, getDisclosures } from "./dart";
+import { buildDramSection } from "./dram";
 
 const won = (n: number) => `${Math.round(n).toLocaleString()}원`;
 const dirMark = (d: 1 | 0 | -1) => (d > 0 ? "▲" : d < 0 ? "▼" : "―");
@@ -16,7 +18,7 @@ export async function buildBriefing(code: string, marketName: string): Promise<s
   const corp = corps.find((c) => c.code === code);
   const name = corp?.name ?? code;
 
-  const [chart, detail, cons, news, disc, investors, credit, shortSale, opinions, reports] = await Promise.allSettled([
+  const [chart, detail, cons, news, disc, investors, credit, shortSale, opinions, reports, dram, positions] = await Promise.allSettled([
     getChartData(code),
     getPriceDetail(code),
     getConsensus(code),
@@ -27,6 +29,8 @@ export async function buildBriefing(code: string, marketName: string): Promise<s
     getShortSaleTrend(code),
     getInvestOpinions(code),
     getResearchReports(code),
+    buildDramSection(code), // 메모리 노출 종목이 아니면 null
+    getPositions(),
   ]);
 
   const parts: string[] = [
@@ -60,6 +64,23 @@ export async function buildBriefing(code: string, marketName: string): Promise<s
         ),
       ];
       parts.push(lines.filter(Boolean).join("\n"));
+
+      // 사용자 보유 포지션 — 있으면 에이전트가 신규 진입이 아닌 보유자 관점으로 조언하도록 주입
+      const pos = positions.status === "fulfilled" ? positions.value.find((p) => p.code === code) : undefined;
+      if (pos) {
+        const ev = evaluatePosition(r, q.price, pos);
+        parts.push(
+          [
+            "### 사용자 보유 포지션 (중요 — 이 사용자는 이미 보유 중이다)",
+            `진입가 ${won(pos.entryPrice)} × ${pos.quantity.toLocaleString()}주 · 진입일 ${pos.entryDate}`,
+            `현재 평가손익: ${ev.pnlPct > 0 ? "+" : ""}${ev.pnlPct.toFixed(1)}% (${ev.pnlAmount > 0 ? "+" : ""}${ev.pnlAmount.toLocaleString()}원)`,
+            `터미널 권고 손절선: ${won(ev.stopFinal)} (고정 -8%와 기술적 손절 중 높은 쪽)`,
+            `터미널 대응 판단: ${ev.action} — ${ev.rationale}`,
+            "신규 진입 여부가 아니라 보유/부분 익절/손절/추가 매수 관점에서 조언하고, " +
+              "권고 손절선에 대한 동의/수정/반대를 명시하라.",
+          ].join("\n")
+        );
+      }
     }
   }
 
@@ -114,6 +135,10 @@ export async function buildBriefing(code: string, marketName: string): Promise<s
   }
   if (flowLines.length > 0) {
     parts.push("### 수급 동향 (한국투자증권)\n" + flowLines.join("\n"));
+  }
+
+  if (dram.status === "fulfilled" && dram.value) {
+    parts.push(dram.value);
   }
 
   const analystLines: string[] = [];

@@ -8,10 +8,12 @@ import type { Corp, Disclosure } from "@/lib/dart";
 import type { NewsItem } from "@/lib/naver";
 import type { Consensus, FinTable } from "@/lib/consensus";
 import type { BoardPost, CommunityPost } from "@/lib/community";
-import { analyze } from "@/lib/indicators";
+import { analyze, evaluatePosition } from "@/lib/indicators";
+import type { Position } from "@/lib/positions";
 
 const Chart = dynamic(() => import("@/components/Chart"), { ssr: false });
 const AgentPanel = dynamic(() => import("@/components/AgentPanel"), { ssr: false });
+const WhyPanel = dynamic(() => import("@/components/WhyPanel"), { ssr: false });
 const MarketDashboard = dynamic(() => import("@/components/MarketDashboard"), { ssr: false });
 
 type Fetched<T> = { loading: boolean; data?: T; error?: string };
@@ -121,6 +123,29 @@ const fmtMd = (d: string) => `${d.slice(4, 6)}-${d.slice(6)}`;
 const signCls = (v: number) => (v > 0 ? "up" : v < 0 ? "down" : "");
 const fmtSigned = (v: number) => (v > 0 ? "+" : "") + v.toLocaleString();
 
+// 보유 포지션 입력 폼 — 진입가·수량·진입일
+function PositionForm({ initial, onSave, onCancel }: {
+  initial?: Position | null;
+  onSave: (p: { entryPrice: number; quantity: number; entryDate: string }) => void;
+  onCancel: () => void;
+}) {
+  const [price, setPrice] = useState(initial ? String(initial.entryPrice) : "");
+  const [qty, setQty] = useState(initial ? String(initial.quantity) : "");
+  const [date, setDate] = useState(initial?.entryDate ?? new Date().toISOString().slice(0, 10));
+  const valid = Number(price) > 0 && Number(qty) > 0;
+  return (
+    <div className="pos-form">
+      <input type="number" placeholder="진입가 (원)" value={price} onChange={(e) => setPrice(e.target.value)} />
+      <input type="number" placeholder="수량 (주)" value={qty} onChange={(e) => setQty(e.target.value)} />
+      <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+      <button disabled={!valid} onClick={() => onSave({ entryPrice: Number(price), quantity: Number(qty), entryDate: date })}>
+        저장
+      </button>
+      <button onClick={onCancel}>취소</button>
+    </div>
+  );
+}
+
 export default function Home() {
   const [q, setQ] = useState("");
   const [results, setResults] = useState<Corp[]>([]);
@@ -128,6 +153,8 @@ export default function Home() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [watchlist, setWatchlist] = useState<Corp[]>([]);
   const [wlQuotes, setWlQuotes] = useState<Record<string, { price: number; change: number; changePct: number }>>({});
+  const [positions, setPositions] = useState<Position[]>([]);
+  const [posFormOpen, setPosFormOpen] = useState(false);
 
   const refreshWlQuotes = () => {
     fetchJson<typeof wlQuotes>("/api/watchlist/quotes").then(setWlQuotes).catch(() => {});
@@ -139,6 +166,9 @@ export default function Home() {
         setWatchlist(d.items);
         if (d.items.length > 0) refreshWlQuotes();
       })
+      .catch(() => {});
+    fetchJson<{ items: Position[] }>("/api/positions")
+      .then((d) => setPositions(d.items))
       .catch(() => {});
   }, []);
 
@@ -206,6 +236,36 @@ export default function Home() {
     () => (chart.data && chart.data.candles.length > 60 ? analyze(chart.data.candles) : null),
     [chart.data]
   );
+
+  // 보유 포지션 — 선택 종목에 입력된 포지션이 있으면 보유자 모드로 평가
+  const myPos = sel ? (positions.find((p) => p.code === sel.code) ?? null) : null;
+  useEffect(() => setPosFormOpen(false), [sel]);
+  const posEval = useMemo(
+    () => (report && quote && myPos ? evaluatePosition(report, quote.price, myPos) : null),
+    [report, quote, myPos]
+  );
+
+  const postPosition = (body: { action: "set" | "remove"; item: Position }) => {
+    fetch("/api/positions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.items) setPositions(d.items);
+        setPosFormOpen(false);
+      })
+      .catch(() => {});
+  };
+  const savePosition = (p: { entryPrice: number; quantity: number; entryDate: string }) => {
+    if (!sel) return;
+    postPosition({ action: "set", item: { code: sel.code, name: sel.name, ...p } });
+  };
+  const removePosition = () => {
+    if (!myPos) return;
+    postPosition({ action: "remove", item: myPos });
+  };
 
   // 대시보드 랭킹에서 종목 클릭 시 — 코드로 검색해 Corp(공시용 corp id 포함)를 해석
   const loadByCode = (code: string) => {
@@ -288,6 +348,9 @@ export default function Home() {
               >
                 {inWatchlist ? "★" : "☆"}
               </button>
+              {myPos && (
+                <span className="pos-badge num">보유 {myPos.quantity.toLocaleString()}주</span>
+              )}
               {quote && (
                 <>
                   <span className={`price num ${upDown}`}>{quote.price.toLocaleString()}</span>
@@ -322,6 +385,8 @@ export default function Home() {
               </div>
             )}
 
+            <WhyPanel code={sel.code} name={sel.name} />
+
             <div className="chart-row">
               <Panel
                 title="차트 분석"
@@ -331,7 +396,15 @@ export default function Home() {
                   <Chart
                     candles={d.candles}
                     levels={report?.levels}
-                    plan={report ? { entries: report.buyPlan.entries, stop: report.buyPlan.stop } : undefined}
+                    plan={
+                      report
+                        ? {
+                            entries: report.buyPlan.entries,
+                            stop: posEval ? posEval.stopFinal : report.buyPlan.stop,
+                          }
+                        : undefined
+                    }
+                    position={myPos ? { entryPrice: myPos.entryPrice } : undefined}
                     theme={theme}
                   />
                 )}
@@ -341,34 +414,104 @@ export default function Home() {
                 <h3>기술적 분석<em>룰 기반 참고 지표 — 투자 판단의 책임은 본인에게 있습니다</em></h3>
                 {report ? (
                   <>
-                    <div className="plan-card">
-                      <div className="plan-stance">{report.buyPlan.stance}</div>
-                      {report.buyPlan.entries.length > 0 && quote && (
+                    {myPos && posEval && quote ? (
+                      /* 보유자 모드 — 내 진입가 기준 평가 */
+                      <div className="plan-card">
+                        <div className="pos-summary">
+                          <span>
+                            내 포지션 — 진입 {myPos.entryPrice.toLocaleString()}원 ×{" "}
+                            {myPos.quantity.toLocaleString()}주 ({myPos.entryDate})
+                          </span>
+                          <button className="pos-btn" onClick={() => setPosFormOpen((v) => !v)}>수정</button>
+                          <button className="pos-btn" onClick={removePosition}>삭제</button>
+                        </div>
+                        {posFormOpen && (
+                          <PositionForm initial={myPos} onSave={savePosition} onCancel={() => setPosFormOpen(false)} />
+                        )}
+                        <div className={`pos-pnl num ${signCls(posEval.pnlAmount)}`}>
+                          {posEval.pnlPct > 0 ? "+" : ""}
+                          {posEval.pnlPct.toFixed(1)}% ({fmtSigned(posEval.pnlAmount)}원)
+                        </div>
                         <table className="plan-table">
                           <tbody>
-                            {report.buyPlan.entries.map((e) => (
-                              <tr key={e.label}>
-                                <td>{e.label}</td>
-                                <td className="num">
-                                  {e.price.toLocaleString()}원
-                                  <span className="dim"> ({(((e.price - quote.price) / quote.price) * 100).toFixed(1)}%)</span>
-                                </td>
-                              </tr>
-                            ))}
-                            {report.buyPlan.stop !== null && (
-                              <tr>
-                                <td className="down">손절선</td>
-                                <td className="num down">
-                                  {report.buyPlan.stop.toLocaleString()}원
-                                  <span className="dim"> ({(((report.buyPlan.stop - quote.price) / quote.price) * 100).toFixed(1)}%)</span>
-                                </td>
-                              </tr>
-                            )}
+                            <tr>
+                              <td className="down">권고 손절선</td>
+                              <td className="num down">
+                                {posEval.stopFinal.toLocaleString()}원
+                                <span className="dim">
+                                  {" "}(진입가 대비 {(((posEval.stopFinal - myPos.entryPrice) / myPos.entryPrice) * 100).toFixed(1)}% ·
+                                  현재가 대비 {(((posEval.stopFinal - quote.price) / quote.price) * 100).toFixed(1)}%)
+                                </span>
+                              </td>
+                            </tr>
+                            <tr>
+                              <td>산출 근거</td>
+                              <td className="dim">
+                                {posEval.stopTechnical !== null && posEval.stopTechnical > posEval.stopFixed
+                                  ? `기술적 손절(${posEval.stopTechnical.toLocaleString()}원)이 고정 -8%(${posEval.stopFixed.toLocaleString()}원)보다 높아 채택`
+                                  : `진입가 -8% 고정 손절 채택${posEval.stopTechnical !== null ? ` (기술적 손절 ${posEval.stopTechnical.toLocaleString()}원보다 높음)` : ""}`}
+                              </td>
+                            </tr>
                           </tbody>
                         </table>
-                      )}
-                      <p className="strategy">{report.buyPlan.rationale}</p>
-                    </div>
+                        <div className="plan-stance">{posEval.action}</div>
+                        <p className="strategy">{posEval.rationale}</p>
+                        {posEval.action === "추가 매수 검토(물타기)" && report.buyPlan.entries.length > 0 && (
+                          <table className="plan-table">
+                            <tbody>
+                              {report.buyPlan.entries.map((e) => (
+                                <tr key={e.label}>
+                                  <td>추가 매수 참고 — {e.label}</td>
+                                  <td className="num">
+                                    {e.price.toLocaleString()}원
+                                    <span className="dim"> ({(((e.price - quote.price) / quote.price) * 100).toFixed(1)}%)</span>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    ) : (
+                      /* 미보유 모드 — 기존 신규 진입 플랜 + 포지션 입력 */
+                      <>
+                        {posFormOpen ? (
+                          <PositionForm onSave={savePosition} onCancel={() => setPosFormOpen(false)} />
+                        ) : (
+                          <button className="pos-add-btn" onClick={() => setPosFormOpen(true)}>
+                            + 보유 포지션 입력 (이미 보유 중이라면)
+                          </button>
+                        )}
+                        <div className="plan-card">
+                          <div className="plan-stance">{report.buyPlan.stance}</div>
+                          {report.buyPlan.entries.length > 0 && quote && (
+                            <table className="plan-table">
+                              <tbody>
+                                {report.buyPlan.entries.map((e) => (
+                                  <tr key={e.label}>
+                                    <td>{e.label}</td>
+                                    <td className="num">
+                                      {e.price.toLocaleString()}원
+                                      <span className="dim"> ({(((e.price - quote.price) / quote.price) * 100).toFixed(1)}%)</span>
+                                    </td>
+                                  </tr>
+                                ))}
+                                {report.buyPlan.stop !== null && (
+                                  <tr>
+                                    <td className="down">손절선</td>
+                                    <td className="num down">
+                                      {report.buyPlan.stop.toLocaleString()}원
+                                      <span className="dim"> ({(((report.buyPlan.stop - quote.price) / quote.price) * 100).toFixed(1)}%)</span>
+                                    </td>
+                                  </tr>
+                                )}
+                              </tbody>
+                            </table>
+                          )}
+                          <p className="strategy">{report.buyPlan.rationale}</p>
+                        </div>
+                      </>
+                    )}
                     <div className={`verdict ${report.verdict === "매수 우위" ? "up" : report.verdict === "매도 우위" ? "down" : ""}`}>
                       {report.verdict}
                       <span className="dim num"> (점수 {report.score > 0 ? "+" : ""}{report.score})</span>

@@ -389,6 +389,80 @@ export async function getInvestOpinions(code: string): Promise<InvestOpinion[]> 
   }));
 }
 
+export type TodaySnapshot = {
+  market: string; // 대표 시장명 (KOSPI/KOSDAQ)
+  sector: string; // 업종명
+  price: number;
+  change: number;
+  changePct: number;
+  open: number;
+  high: number;
+  low: number;
+  volume: number;
+  volumeRatePct: number; // 전일 대비 거래량 비율 (%)
+};
+
+// 당일 스냅샷 (시가/고저/현재가/거래량) — 등락 원인 분석용
+export async function getTodaySnapshot(code: string): Promise<TodaySnapshot> {
+  const data = await kisGet("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100", {
+    FID_COND_MRKT_DIV_CODE: "J",
+    FID_INPUT_ISCD: code,
+  });
+  const o = data.output;
+  const sign = o.prdy_vrss_sign === "4" || o.prdy_vrss_sign === "5" ? -1 : 1;
+  return {
+    market: o.rprs_mrkt_kor_name ?? "",
+    sector: o.bstp_kor_isnm ?? "",
+    price: Number(o.stck_prpr),
+    change: sign * Math.abs(Number(o.prdy_vrss)),
+    changePct: sign * Math.abs(Number(o.prdy_ctrt)),
+    open: Number(o.stck_oprc),
+    high: Number(o.stck_hgpr),
+    low: Number(o.stck_lwpr),
+    volume: Number(o.acml_vol),
+    volumeRatePct: Number(o.prdy_vrss_vol_rate),
+  };
+}
+
+export type MinuteCandle = {
+  time: string; // HH:MM
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+};
+
+// 당일 분봉 — 호출당 최근 30건 (기준시각 이전) 제한, 오래된 것부터 반환
+export async function getMinuteCandles(code: string): Promise<MinuteCandle[]> {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  let hhmmss = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  if (hhmmss > "153000") hhmmss = "153000"; // 장 마감 후엔 마감 시각 기준
+  const data = await kisGet(
+    "/uapi/domestic-stock/v1/quotations/inquire-time-itemchartprice",
+    "FHKST03010200",
+    {
+      FID_ETC_CLS_CODE: "",
+      FID_COND_MRKT_DIV_CODE: "J",
+      FID_INPUT_ISCD: code,
+      FID_INPUT_HOUR_1: hhmmss,
+      FID_PW_DATA_INCU_YN: "Y",
+    }
+  );
+  return (data.output2 as Record<string, string>[])
+    .filter((r) => r.stck_cntg_hour)
+    .map((r) => ({
+      time: `${r.stck_cntg_hour.slice(0, 2)}:${r.stck_cntg_hour.slice(2, 4)}`,
+      open: Number(r.stck_oprc),
+      high: Number(r.stck_hgpr),
+      low: Number(r.stck_lwpr),
+      close: Number(r.stck_prpr),
+      volume: Number(r.cntg_vol),
+    }))
+    .reverse();
+}
+
 // 현재가 상세 (시총, PER/PBR/EPS/BPS, 52주 고저, 외국인 소진율)
 export async function getPriceDetail(code: string): Promise<PriceDetail> {
   const data = await kisGet("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100", {

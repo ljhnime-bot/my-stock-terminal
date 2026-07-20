@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { IndexQuote, MarketFlowDaily, RankedStock } from "@/lib/kis";
+import type { DramData } from "@/lib/dram";
 
 type MarketData = {
   kospi: IndexQuote | null;
@@ -88,6 +89,76 @@ function FlowPanel({ kospi, kosdaq }: { kospi: MarketFlowDaily[] | null; kosdaq:
   );
 }
 
+function DramCard() {
+  const [data, setData] = useState<DramData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/dram")
+      .then((res) => res.json())
+      .then((d) => alive && (d.error ? setError(d.error) : setData(d)))
+      .catch((e) => alive && setError(e.message));
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  return (
+    <section className="panel">
+      <h3>
+        메모리(DRAM) 현물가
+        <em>DRAMeXchange 세션 평균, USD{data && ` · ${data.updatedAt}`}</em>
+      </h3>
+      {error && <div className="dim">조회 실패 — {error}</div>}
+      {!data && !error && <div className="dim">불러오는 중…</div>}
+      {data && (
+        <>
+          <table>
+            <thead>
+              <tr>
+                <th>품목</th>
+                <th className="num">평균가</th>
+                <th className="num">세션 대비</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.items.map((i) => (
+                <tr key={i.name}>
+                  <td>{i.name}</td>
+                  <td className="num">${i.avg}</td>
+                  <td className={`num ${cls(i.changePct)}`}>
+                    {i.changePct > 0 ? "+" : ""}
+                    {i.changePct.toFixed(2)}%
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {(data.dxi || data.customs) && (
+            <div className="dim index-sub num">
+              {data.dxi && (
+                <>
+                  DXI {Math.round(data.dxi.value).toLocaleString()}{" "}
+                  <b className={cls(data.dxi.changePct)}>
+                    {data.dxi.changePct > 0 ? "+" : ""}
+                    {data.dxi.changePct.toFixed(2)}%
+                  </b>
+                </>
+              )}
+              {data.dxi && data.customs && " · "}
+              {data.customs && data.customs.length > 0 && (() => {
+                const c = data.customs[data.customs.length - 1];
+                return `수출단가(${c.month.slice(5)}월) $${c.dram}k/kg`;
+              })()}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 function RankTable({ title, rows, onSelect }: {
   title: string;
   rows: RankedStock[] | null;
@@ -152,6 +223,7 @@ export default function MarketDashboard({ onSelect }: { onSelect: (code: string)
         <RankTable title="등락률 하위" rows={data.losers} onSelect={onSelect} />
         <RankTable title="거래량 상위" rows={data.volumeTop} onSelect={onSelect} />
       </div>
+      <DramCard />
     </>
   );
 }

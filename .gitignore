@@ -1,7 +1,7 @@
 node_modules/
 .next/
 .cache/
-.env.local
+.env*
 next-env.d.ts
 *.tsbuildinfo
 TradingAgents/

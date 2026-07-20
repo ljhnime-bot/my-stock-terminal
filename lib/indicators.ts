@@ -628,3 +628,66 @@ export function analyze(candles: Ohlcv[]): AnalysisReport {
     buyPlan,
   };
 }
+
+// ── 보유 포지션 개인화 평가 ────────────────────────────────
+// analyze() 결과에 사용자의 실제 진입가를 얹어 보유자 관점의 손절·대응을 판단한다.
+// analyze()와 마찬가지로 순수 함수 — 서버(briefing)/클라이언트(page) 공용.
+
+export type PositionEval = {
+  pnlPct: number; // 진입가 대비 수익률 %
+  pnlAmount: number; // 평가손익 원 = (현재가 - 진입가) × 수량
+  stopFixed: number; // 고정 손절: 진입가 -8%
+  stopTechnical: number | null; // 기술적 손절 (매수플랜 손절 → ATR/지지 손절 순)
+  stopFinal: number; // 권고 손절 = 둘 중 높은 쪽 (손실을 짧게 끊는 쪽)
+  stopBreached: boolean; // 현재가가 권고 손절선 이하
+  action: "손절 검토" | "부분 익절 검토" | "보유 유지" | "추가 매수 검토(물타기)" | "반등 시 축소";
+  rationale: string;
+};
+
+export function evaluatePosition(
+  report: AnalysisReport,
+  currentPrice: number,
+  pos: { entryPrice: number; quantity: number }
+): PositionEval {
+  const pnlPct = ((currentPrice - pos.entryPrice) / pos.entryPrice) * 100;
+  const pnlAmount = Math.round((currentPrice - pos.entryPrice) * pos.quantity);
+
+  const stopFixed = Math.round(pos.entryPrice * 0.92);
+  const techCands = [report.risk.stopAtr, report.risk.stopSupport].filter(
+    (v): v is number => v !== null
+  );
+  const stopTechnical =
+    report.buyPlan.stop ?? (techCands.length ? Math.round(Math.max(...techCands)) : null);
+  const stopFinal = Math.max(stopFixed, stopTechnical ?? -Infinity);
+  const stopBreached = currentPrice <= stopFinal;
+
+  const uptrend = report.trendState.includes("상승추세");
+  const downtrend = report.trendState.includes("하락추세");
+  const p = pnlPct;
+
+  let action: PositionEval["action"];
+  let rationale: string;
+  if (stopBreached) {
+    action = "손절 검토";
+    rationale = `현재가가 권고 손절선(${stopFinal.toLocaleString()}원) 아래입니다. 원칙대로라면 정리 구간 — 반등 기대로 보유를 늘리지 마세요.`;
+  } else if (p >= 20 && report.verdict === "매도 우위") {
+    action = "부분 익절 검토";
+    rationale = `수익 ${p.toFixed(1)}% 구간에서 매도 신호가 우세합니다. 절반 익절로 이익을 확정하고, 나머지는 손절선을 진입가 위로 올려 대응하세요.`;
+  } else if (p >= 10 && downtrend) {
+    action = "부분 익절 검토";
+    rationale = `수익 ${p.toFixed(1)}% 상태에서 추세가 하락으로 꺾였습니다. 일부 익절로 수익을 지키는 관점이 유리합니다.`;
+  } else if (p < 0 && downtrend) {
+    action = "반등 시 축소";
+    rationale = "하락추세에서의 물타기는 금지입니다. 반등이 나오면 비중을 줄이고, 권고 손절선 이탈 시 원칙대로 정리하세요.";
+  } else if (p <= -3 && report.verdict === "매수 우위" && report.buyPlan.entries.length > 0) {
+    action = "추가 매수 검토(물타기)";
+    const lv = report.buyPlan.entries.map((e) => `${e.label} ${e.price.toLocaleString()}원`).join(" · ");
+    rationale = `손실 중이지만 추세와 매수 신호가 살아 있습니다. 추가 매수는 터미널 매수 계획 레벨(${lv}) 안에서만 제한적으로 — 권고 손절선이 깨지면 물타기가 아니라 정리입니다.`;
+  } else {
+    action = "보유 유지";
+    const room = ((stopFinal - currentPrice) / currentPrice) * 100;
+    rationale = `현재 판정은 "${report.verdict}"이고 권고 손절선까지 ${Math.abs(room).toFixed(1)}% 여유가 있습니다. 손절선을 지키는 전제로 보유를 유지하세요.`;
+  }
+
+  return { pnlPct, pnlAmount, stopFixed, stopTechnical, stopFinal, stopBreached, action, rationale };
+}

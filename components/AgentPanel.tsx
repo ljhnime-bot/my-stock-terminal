@@ -341,7 +341,8 @@ export default function AgentPanel({ code, localVerdict }: { code: string; local
             <details key={r.title} className="agent-report">
               <summary>{r.title}</summary>
               <div className="md">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{r.content}</ReactMarkdown>
+                {/* singleTilde: false — "75~80%" 같은 범위 표기가 취소선으로 바뀌는 것 방지 */}
+                <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>{r.content}</ReactMarkdown>
               </div>
             </details>
           ))}
